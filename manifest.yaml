@@ -1,0 +1,17 @@
+manifestVersion: 1
+name: "@dougschaefer/servicenow"
+version: "2026.12.14.2"
+description: "ServiceNow integration model — OAuth client_credentials authentication with automatic token caching and 429/5xx retry for idempotent requests, generic Table API CRUD (query with Link-header auto-paging, display and count options; get, create, update, delete, and batch delete with tableDeleteMany), Aggregate API for data analysis (group by, having, order by, display values), Attachment API (list, download, upload, delete), a passthrough REST call for endpoints outside the Table API, and spoke provisioning helpers (setupOAuthProvider, addOAuthAccount, findOrCreateCompany, provisionCustomerReports, provisionCustomerDashboard, commitAppSource). Write and delete methods run labelled pre-flight checks. Foundation for spoke development, administration, and ad-hoc operations against any ServiceNow instance."
+license: MIT
+repository: https://github.com/dougschaefer6/swamp-servicenow
+additionalFiles:
+  - README.md
+  - LICENSE.txt
+labels:
+  - servicenow
+  - itsm
+  - integration
+  - rest-api
+  - oauth
+models:
+  - servicenow/instance.ts
