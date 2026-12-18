@@ -1,60 +1,71 @@
 # @dougschaefer/servicenow
 
-Swamp extension for working with a ServiceNow instance over its REST API.
-Authenticates with OAuth 2.0 client_credentials, caches the access token within
+This swamp extension works with a ServiceNow instance over its REST API. It
+authenticates with OAuth 2.0 client_credentials, caches the access token within
 the executing process, and provides typed methods covering generic Table API
 CRUD (including a batch delete), the Aggregate API for analysis, Attachment API
 file transfer, a passthrough REST call for everything else, and provisioning
 helpers for integration spokes (OAuth provider and account wiring, company
 lookup, per-customer reports and dashboards, and a server-side app source
-commit).
+commit). I designed it as the foundation for ServiceNow spoke development,
+administrative tasks, and ad-hoc data operations driven from swamp workflows.
 
 ## Safety and resilience
 
-- **Pre-flight checks.** Write and delete methods validate before they touch the
-  instance, and their errors are labelled: `pre-flight [format]` (a sys_id that
-  is not 32 hex characters, a malformed table name, a non-https URL),
-  `pre-flight [query]` (a value bound for an encoded query that contains `^`, a
-  line break, a control, line-separator or zero-width character, a leading
-  `javascript:`, or is blank or `NULL`), `pre-flight [live]` (the target record
-  does not exist, a dashboard of that name already does, or a widget's report
-  title matches more than one report) and `pre-flight [policy]` (deleting from a
-  `sys_*` table without `allowSystemTables=true`, a `restCall` DELETE without
-  `confirmDelete=true`, a customer-scoped report filter containing `^NQ` or
-  `^EQ`, or an `instanceUrl` that is not https). The labels are message
-  prefixes, not separately skippable checks.
-- **Timeouts.** Every request has a deadline: `timeoutMs` (global argument,
-  default 60000 ms), and five times that for attachment transfers. A stalled
-  instance fails the step with "timed out" instead of holding the model lock.
-  A 2xx answer that is not JSON (typically a hibernating developer instance or
-  an SSO page) fails with a descriptive error.
-- **Retries.** GET, HEAD, PUT and DELETE requests are retried up to three times
-  on 429 and 5xx, waiting for `Retry-After` when the server sends it (else 1 s,
-  2 s, 4 s; capped at 30 s). POST and PATCH are sent exactly once, since a retry
-  could create a second record.
-- **Idempotent provisioning.** The provisioning methods look records up by name
-  before creating them and reuse what they find, so a rerun after a partial
-  failure does not duplicate. If a step fails midway, the error lists every
-  record the run had already created as a JSON array you can pass straight to
-  `tableDeleteMany`.
-- **Session scope.** Some provisioning methods temporarily switch the bound
-  user's `apps.current_app` preference, because the Table API ignores
-  `sys_scope` in payloads on metadata tables. The original value is restored
-  afterwards, even on failure. The preference belongs to the user, so do not run
-  scope-sensitive provisioning concurrently under one bound user; if another
-  session changed the preference meanwhile, it is left alone and a `WARNING:`
-  line is logged.
+Because most of these methods write to a live instance, the model checks its
+inputs before it sends anything, bounds every request in time, retries only
+where a retry cannot duplicate a record, and leaves provisioning runs in a state
+you can rerun or tear down.
 
-Designed as the foundation for ServiceNow spoke development, administrative
-tasks, and ad-hoc data operations driven from swamp workflows.
+**Pre-flight checks.** Write and delete methods validate before they touch the
+instance, and their errors are labelled: `pre-flight [format]` (a sys_id that is
+not 32 hex characters, a malformed table name, a non-https URL),
+`pre-flight [query]` (a value bound for an encoded query that contains `^`, a
+line break, a control, line-separator or zero-width character, a leading
+`javascript:`, or is blank or `NULL`), `pre-flight [live]` (the target record
+does not exist, a dashboard of that name already does, or a widget's report
+title matches more than one report) and `pre-flight [policy]` (deleting from a
+`sys_*` table without `allowSystemTables=true`, a `restCall` DELETE without
+`confirmDelete=true`, a customer-scoped report filter containing `^NQ` or `^EQ`,
+or an `instanceUrl` that is not https). The labels are message prefixes, not
+separately skippable checks.
+
+**Timeouts.** Every request has a deadline: `timeoutMs` (global argument,
+default 60000 ms), and five times that for attachment transfers. A stalled
+instance fails the step with "timed out" instead of holding the model lock, and
+a 2xx answer that is not JSON (typically a hibernating developer instance or an
+SSO page) fails with a descriptive error.
+
+**Retries.** GET, HEAD, PUT and DELETE requests are retried up to three times on
+429 and 5xx, waiting for `Retry-After` when the server sends it (else 1 s, 2 s,
+4 s; capped at 30 s). POST and PATCH are sent exactly once, since a retry could
+create a second record.
+
+**Idempotent provisioning.** The provisioning methods look records up by name
+before creating them and reuse what they find, so a rerun after a partial
+failure does not duplicate. If a step fails midway, the error lists every record
+the run had already created as a JSON array you can pass straight to
+`tableDeleteMany`.
+
+**Session scope.** Some provisioning methods temporarily switch the bound user's
+`apps.current_app` preference, because the Table API ignores `sys_scope` in
+payloads on metadata tables. The original value is restored afterwards, even on
+failure. The preference belongs to the user, so do not run scope-sensitive
+provisioning concurrently under one bound user; if another session changed the
+preference meanwhile, it is left alone and a `WARNING:` line is logged.
 
 ## Models
+
+The extension ships a single model type, which carries every method described
+below.
 
 | Type                                | Description                                                                                                             |
 | ----------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
 | `@dougschaefer/servicenow-instance` | Instance-level operations: identity, table CRUD, aggregates, attachments, generic REST, and OAuth provider provisioning |
 
 ## Installation
+
+The extension installs from the swamp registry with a single pull.
 
 ```bash
 swamp extension pull @dougschaefer/servicenow
@@ -67,7 +78,7 @@ The model uses OAuth 2.0 **client_credentials** grant against
 
 1. The platform property
    `glide.oauth.inbound.client.credential.grant_type.enabled` set to **true**.
-   This property is not present by default — create it as a `true | false`
+   This property is not present by default, so create it as a `true | false`
    system property if it does not exist.
 2. An OAuth Application Registry record (or a "Machine Identity" / inbound
    integration in newer releases) configured for client_credentials grant.
@@ -79,7 +90,8 @@ The standard scope value is `useraccount`.
 
 ## Configuration
 
-Vault-backed credentials (recommended):
+I recommend keeping the instance URL and the client credentials in a vault and
+wiring them into the model's global arguments, as in this definition:
 
 ```yaml
 type: "@dougschaefer/servicenow-instance"
@@ -95,6 +107,12 @@ attributes: {}
 
 ## Methods
 
+Each method below has a short description of what it reads or writes, the
+resources it stores, and an example invocation against an instance named
+`my-instance`. The Table, Aggregate and REST methods come first, then the
+Attachment API methods, and last the provisioning helpers for integration
+spokes.
+
 ### `lookup`
 
 Verifies credentials, captures instance metadata (release, build, scope prefix),
@@ -107,10 +125,10 @@ swamp model method run my-instance lookup --json
 
 ### `tableQuery`
 
-Generic Table API list with `sysparm_query` filter. Returns each row as a
-`record` resource, plus one `query-summary` resource that records how many rows
-came back, the table total from `X-Total-Count`, the number of pages fetched,
-and whether more rows remain (`truncated`, `nextOffset`).
+This is a generic Table API list with a `sysparm_query` filter. It returns each
+row as a `record` resource, plus one `query-summary` resource that records how
+many rows came back, the table total from `X-Total-Count`, the number of pages
+fetched, and whether more rows remain (`truncated`, `nextOffset`).
 
 ```bash
 swamp model method run my-instance tableQuery \
@@ -146,7 +164,7 @@ swamp model method run my-instance tableQuery \
 
 ### `tableGet`
 
-Single record by sys_id.
+`tableGet` reads a single record by sys_id.
 
 ```bash
 swamp model method run my-instance tableGet \
@@ -156,7 +174,7 @@ swamp model method run my-instance tableGet \
 
 ### `tableCreate` / `tableUpdate` / `tableDelete`
 
-Insert, update (PATCH semantics — only provided fields change), and delete by
+Insert, update (PATCH semantics, so only provided fields change), and delete by
 sys_id. `tableUpdate` and `tableDelete` require a 32-hex sys_id and look the
 record up first; `tableUpdate` fails if it does not exist, while `tableDelete`
 treats an already-absent record (404) as success. Deleting from a `sys_*` table
@@ -184,7 +202,7 @@ echo '{"records":[{"table":"sys_report","sysId":"<sys_id>"}],"allowSystemTables"
 
 ### `tableAggregate`
 
-Aggregate API for count, sum, avg, min, max, and group_by — use this for data
+Aggregate API for count, sum, avg, min, max, and group_by; use this for data
 analysis without pulling full record sets. The result is written under a name
 derived from the table and a hash of the query parameters, so rerunning the same
 aggregate versions one instance and a different query gets its own.
@@ -219,10 +237,10 @@ swamp model method run my-instance tableAggregate \
 
 ### `restCall`
 
-Passthrough REST call for endpoints outside the Table API (Scripted REST APIs,
-Import API, application-specific endpoints). The real HTTP status is recorded. A
-DELETE needs `confirmDelete=true`. The response is written under a name derived
-from the method, path and a hash of the query parameters.
+This is a passthrough REST call for endpoints outside the Table API (Scripted
+REST APIs, Import API, application-specific endpoints). The real HTTP status is
+recorded. A DELETE needs `confirmDelete=true`. The response is written under a
+name derived from the method, path and a hash of the query parameters.
 
 ```bash
 swamp model method run my-instance restCall \
@@ -238,16 +256,15 @@ every instance has by default with no plugin to activate. The `tableName` and
 `sysparm_query`. Each row is written as an `attachment` resource holding the
 file name, content type, size and parent record. To keep the list inside the
 table and record you asked for, `tableName` must be a plain table name,
-`tableSysId` a 32-hex sys_id, and `query` may not start with `^`. The
-composed query (scope clauses joined to `query`) is then checked term by term:
-no empty term (`^^`), no term starting with the upper-case `OR` or `NQ`
-operator (an `ORDERBY…` sort and lower-case field names such as `order` are
-fine; see "Encoded-query guards" below),
-no term starting with `javascript:`, and no line breaks, control, line-separator
-or zero-width characters. A `query-summary` named
-`attachment-list-<hash of the composed query>` records how many rows came back and sets `truncated` (with
-`nextOffset`) when a full page suggests more rows remain; rerun with that offset
-to continue.
+`tableSysId` a 32-hex sys_id, and `query` may not start with `^`. The composed
+query (scope clauses joined to `query`) is then checked term by term: no empty
+term (`^^`), no term starting with the upper-case `OR` or `NQ` operator (an
+`ORDERBY…` sort and lower-case field names such as `order` are fine; see
+"Encoded-query guards" below), no term starting with `javascript:`, and no line
+breaks, control, line-separator or zero-width characters. A `query-summary`
+named `attachment-list-<hash of the composed query>` records how many rows came
+back and sets `truncated` (with `nextOffset`) when a full page suggests more
+rows remain; rerun with that offset to continue.
 
 ```bash
 swamp model method run my-instance attachmentList \
@@ -312,7 +329,7 @@ swamp model method run my-instance attachmentDelete \
 
 ### `setupOAuthProvider`
 
-Fan-out helper that stands up a third-party OAuth 2.0 provider for an
+This fan-out helper stands up a third-party OAuth 2.0 provider for an
 integration spoke in a single execution: creates the OAuth Application Registry
 record (`oauth_entity`), its default profile, all scope records, and the
 profile↔scope links. Use this to provision the provider side of a spoke before
@@ -335,13 +352,13 @@ swamp model method run my-instance setupOAuthProvider \
 
 ### `addOAuthAccount`
 
-Per-account step for an interactive (authorization_code) provider: creates an
-OAuth 2.0 Credential bound to the provider's default profile, an HTTP Connection
-bound to a shared Connection & Credential Alias, and optionally an
-operational-registry row referencing the connection. Pass `connectionAliasSysId`
-to reuse an existing alias, or `connectionAliasName` to mint one. An alias,
-credential, connection or registry row that already exists under the same name
-(or connection reference) is reused and listed in `reused`.
+This is the per-account step for an interactive (authorization_code) provider.
+It creates an OAuth 2.0 Credential bound to the provider's default profile, an
+HTTP Connection bound to a shared Connection & Credential Alias, and optionally
+an operational-registry row referencing the connection. Pass
+`connectionAliasSysId` to reuse an existing alias, or `connectionAliasName` to
+mint one. An alias, credential, connection or registry row that already exists
+under the same name (or connection reference) is reused and listed in `reused`.
 
 ```bash
 swamp model method run my-instance addOAuthAccount \
@@ -358,8 +375,7 @@ Finds a Company (`core_company`) by exact name or creates it, and writes a
 `company-<name>-<hash of the exact name>`, so `Acme Inc.` and `ACME, Inc` never
 share a name). Names containing `^`, a line break, a control or zero-width
 character, a leading `javascript:`, or that are blank or `NULL` are refused,
-because they would change the encoded query and could match a different
-company.
+because they would change the encoded query and could match a different company.
 
 ```bash
 swamp model method run my-instance findOrCreateCompany \
@@ -373,71 +389,72 @@ Creates a set of `sys_report` records in one execution. With `company` (a
 `company=<sys_id>^<filter>^company=<sys_id>` (or `org=<sys_id>` for items with
 `scopeBy: org`), and the reports are created in global scope so customer
 artifacts never enter an app's source. The clause goes at BOTH ends because a
-prepended clause alone can leak. Dev-instance counts on `sys_user`
-(2026-12-14): `active=false` returned 1, but
-`active=false^ORDERBYname^ORactive=true` returned 637, and so did the same with
-`GROUPBY`. An OR after a sort or group directive binds to the clause before it.
-Adding the clause at the end restores the scope:
+prepended clause alone can leak. Dev-instance counts on `sys_user` (2026-12-14):
+`active=false` returned 1, but `active=false^ORDERBYname^ORactive=true` returned
+637, and so did the same with `GROUPBY`. An OR after a sort or group directive
+binds to the clause before it. Adding the clause at the end restores the scope:
 `active=false^ORDERBYname^ORactive=true^active=false` returned 1,
 `ORDERBYname^ORactive=true^active=false` returned 0, and
 `active=true^ORactive=false^active=false` returned 1. A trailing clause alone
-does not hold against NQ: `active=true^NQactive=true^active=false` returned
-636. NQ and EQ therefore stay refused, and because the clause sits at both
-ends, even an NQ that slipped through would leave each branch with a scope
-clause (`scope^a` and `b^scope`). `JOIN` terms do not absorb the trailing
-clause, so they stay allowed:
+does not hold against NQ: `active=true^NQactive=true^active=false` returned 636.
+NQ and EQ therefore stay refused, and because the clause sits at both ends, even
+an NQ that slipped through would leave each branch with a scope clause
+(`scope^a` and `b^scope`). `JOIN` terms do not absorb the trailing clause, so
+they stay allowed:
 `active=false^ORDERBYname^ORactive=true^JOINsys_user.sys_id=sys_id!active=true^active=false`
 returned 1,
 `active=false^JOINsys_user.sys_id=sys_id!active=true^ORactive=true^active=false`
 returned 1, and `active=true^JOINsys_user.sys_id=sys_id!active=true` returned
-636. Invalid or
-empty terms did not leak (`active=false^bogusfield=1^ORactive=true` and
-`active=false^^ORactive=true` both returned 1), but empty terms are refused
-anyway. Before anything is created, a pre-flight check confirms that the scope
-column (`company` or `org`) exists, as an active dictionary entry, on each
-report table or one of its ancestors (`sys_db_object.super_class` chain, up to
-16 levels, checked in `sys_dictionary` with `active=true`; every ancestor name
-must be a plain table name). ServiceNow
-silently drops a query term on a missing field, so a report on such a table
-would span every customer, and the method refuses it instead. In customer mode
-(`company` or `org` set) every item must get a clause: `scopeBy: org` without
-`org`, or a company-scoped item without `company`, is refused. Filters
-containing an `NQ` or `EQ` operator term (upper or mixed case, or a bare
-`nq`/`eq`; lower-case fields such as `equipment` pass), `RLQUERY` or `SUBQUERY`
-(any case), starting with `^`, `OR` or `NQ`, or holding an empty term (`^^` or
-a trailing `^`), are refused too. In any
-mode a filter may not hold control or zero-width characters or a term starting
-with `javascript:`. Extra `sys_report` fields go in an item's `fields` map,
-which is an allowlist of presentation columns (for example `chart_size`,
-`chart_title`, `group`, `field_list`, `orderby_list`, `show_legend`,
-`page_size`, `color_palette`); any other key, including `sys_scope`,
-`sys_domain`, `report_source`, `roles`, `user` and `is_published`, is stripped
-with a `WARNING:` log. Without `company` the set is generic, spanning every
-org. A report with the same title, table and exact `scope^filter^scope` filter
-is reused. Every report in the method's target scope (global, or `sysScope`)
-whose filter is exactly an older single-clause form of the same filter
+636. Invalid or empty terms did not leak
+(`active=false^bogusfield=1^ORactive=true` and `active=false^^ORactive=true`
+both returned 1), but empty terms are refused anyway.
+
+Before anything is created, a pre-flight check confirms that the scope column
+(`company` or `org`) exists, as an active dictionary entry, on each report table
+or one of its ancestors (`sys_db_object.super_class` chain, up to 16 levels,
+checked in `sys_dictionary` with `active=true`; every ancestor name must be a
+plain table name). ServiceNow silently drops a query term on a missing field, so
+a report on such a table would span every customer, and the method refuses it
+instead.
+
+In customer mode (`company` or `org` set) every item must get a clause:
+`scopeBy: org` without `org`, or a company-scoped item without `company`, is
+refused. Filters containing an `NQ` or `EQ` operator term (upper or mixed case,
+or a bare `nq`/`eq`; lower-case fields such as `equipment` pass), `RLQUERY` or
+`SUBQUERY` (any case), starting with `^`, `OR` or `NQ`, or holding an empty term
+(`^^` or a trailing `^`), are refused too. In any mode a filter may not hold
+control or zero-width characters or a term starting with `javascript:`. Extra
+`sys_report` fields go in an item's `fields` map, which is an allowlist of
+presentation columns (for example `chart_size`, `chart_title`, `group`,
+`field_list`, `orderby_list`, `show_legend`, `page_size`, `color_palette`); any
+other key, including `sys_scope`, `sys_domain`, `report_source`, `roles`, `user`
+and `is_published`, is stripped with a `WARNING:` log. Without `company` the set
+is generic, spanning every org.
+
+A report with the same title, table and exact `scope^filter^scope` filter is
+reused. Every report in the method's target scope (global, or `sysScope`) whose
+filter is exactly an older single-clause form of the same filter
 (`filter^scope`, or `scope^filter`) is upgraded in place, even when a wrapped
 copy already exists: its filter is PATCHed to the wrapped form, the write is
 verified (the response, or a read-back, must show the same sys_id and the new
 filter, otherwise the method fails naming the report), the record keeps its
 sys_id and dashboard bindings, its sys_id is listed in `upgradedSysIds` with
 `upgraded: true` in the `report-set` output, and a `WARNING:` line is logged. A
-`WARNING:` is also logged when several copies end up sharing the wrapped
-filter; keep one and bind dashboards by `reportSysId`. If the run fails after
-some upgrades, the error lists the reports already upgraded.
+`WARNING:` is also logged when several copies end up sharing the wrapped filter;
+keep one and bind dashboards by `reportSysId`. If the run fails after some
+upgrades, the error lists the reports already upgraded.
 
 Releases up to 2026.10.08.1 created END-only reports (`filter^company=<id>`),
-possibly several per title. An end-only report holds against OR but leaks if
-its filter contains NQ (dev instance, 2026-12-14:
+possibly several per title. An end-only report holds against OR but leaks if its
+filter contains NQ (dev instance, 2026-12-14:
 `active=true^NQactive=true^active=false` returned 636). Such reports cannot be
 upgraded automatically, because NQ filters are now refused, so find them (for
-example `sys_report` rows whose filter is LIKE `^NQ` and contains
-`company=`) and fix them by hand. Re-running `provisionCustomerReports` for each
-customer upgrades the rest. If 100 or
-more reports share the title and table without a match, the method refuses
-rather than risk a duplicate. The `report-set` record is named
-`report-set-<company|all-orgs>-<hash>` from the company, org, scope and titles.
-Pass the set via `--stdin`.
+example `sys_report` rows whose filter is LIKE `^NQ` and contains `company=`)
+and fix them by hand. Re-running `provisionCustomerReports` for each customer
+upgrades the rest. If 100 or more reports share the title and table without a
+match, the method refuses rather than risk a duplicate. The `report-set` record
+is named `report-set-<company|all-orgs>-<hash>` from the company, org, scope and
+titles. Pass the set via `--stdin`.
 
 ```bash
 cat <<'JSON' | swamp model method run my-instance provisionCustomerReports --stdin --json
@@ -453,8 +470,8 @@ Assembles a responsive dashboard (Platform Analytics canvas) from existing
 reports: the `pa_dashboards` row, and per tab a portal page, grid canvas, tab
 and dashboard-tab link, and per widget a portal row, its RenderReport
 preferences and a positioned canvas pane. Widgets reference reports by exact
-title or by sys_id; a title shared by more than one report is refused (pass
-that widget's `reportSysId`). The method refuses a name that already exists, and on a
+title or by sys_id; a title shared by more than one report is refused (pass that
+widget's `reportSysId`). The method refuses a name that already exists, and on a
 mid-build failure lists every record it created for `tableDeleteMany`. The
 written `dashboard-canvas` resource holds every sys_id for verification and
 teardown.
@@ -490,13 +507,13 @@ ServiceNow parses the `^OR` and `^NQ` operators case-sensitively. Evidence from
 a read-only `tableAggregate` count on `sys_user` on a dev instance on
 2026-12-14: `active=true` returned 636, `active=true^orsys_idISNOTEMPTY`
 returned 636, and `active=true^ORsys_idISNOTEMPTY` returned 637. Lower-case
-`^or` is therefore not an operator, and upper-case `^OR` is. The same holds
-for `NQ`, which is verified rather than inferred: `active=true^nqactive=false`
+`^or` is therefore not an operator, and upper-case `^OR` is. The same holds for
+`NQ`, which is verified rather than inferred: `active=true^nqactive=false`
 returned 636 and `active=true^NQactive=false` returned 637. The guards in
-`attachmentList` and on the first term of a customer-scoped report filter
-refuse terms starting with upper-case `OR`/`NQ`, mixed-case `Or`/`oR`/`Nq`/`nQ`
-(field names are lower case, so those can only be an operator attempt) and a
-bare `or`/`nq`; an `ORDERBY…` sort and lower-case fields such as `order` or
+`attachmentList` and on the first term of a customer-scoped report filter refuse
+terms starting with upper-case `OR`/`NQ`, mixed-case `Or`/`oR`/`Nq`/`nQ` (field
+names are lower case, so those can only be an operator attempt) and a bare
+`or`/`nq`; an `ORDERBY…` sort and lower-case fields such as `order` or
 `nqx_count` pass. Values interpolated into queries also refuse every Unicode
 default-ignorable code point (soft hyphen, word joiner, bidi overrides,
 variation selectors and the like), and API error messages quote at most 500
@@ -511,7 +528,8 @@ origin before the token is attached. A single `swamp model method run`
 invocation makes one OAuth token request and reuses the token for every
 subsequent HTTP call. When swamp is invoked again, a fresh token is requested.
 ServiceNow access tokens have a 30-minute lifetime by default, so this
-acquisition cost (~80–150 ms per invocation) is paid at most once per command.
+acquisition cost (roughly 80 to 150 ms per invocation) is paid at most once per
+command.
 
 If cross-invocation caching becomes important, the cached token can be persisted
 to a swamp data artifact in a future revision.
@@ -526,4 +544,4 @@ roles).
 
 ## License
 
-MIT — see LICENSE.txt.
+The extension is released under the MIT license; see [LICENSE.txt](LICENSE.txt).
